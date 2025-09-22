@@ -196,6 +196,136 @@ INSERT INTO loans (student_id, copy_id, librarian_id, loan_date, due_date, retur
 (15, 20, 4, '2023-10-07', '2023-10-21', NULL);
 
 
+USE kenyan_university_library;
+
+-- 1. Add CHECK constraints 
+-- Alter tables to add CHECK constraints for data validation
+
+ALTER TABLE students
+  ADD CONSTRAINT chk_year_of_study CHECK (year_of_study BETWEEN 1 AND 5);
+
+ALTER TABLE shelves
+  ADD CONSTRAINT chk_floor CHECK (floor >= 0);
+
+ALTER TABLE books
+  ADD CONSTRAINT chk_publication_year CHECK (publication_year > 0);
+
+ALTER TABLE loans
+  ADD CONSTRAINT chk_due_after_loan CHECK (due_date > loan_date),
+  ADD CONSTRAINT chk_return_after_loan CHECK (return_date IS NULL OR return_date >= loan_date);
+
+
+
+-- 3. Create a View for current loans with student and book details
+CREATE OR REPLACE VIEW current_loans_view AS
+SELECT 
+    l.loan_id,
+    s.name AS student_name,
+    b.title AS book_title,
+    c.copy_id,
+    l.loan_date,
+    l.due_date,
+    l.return_date,
+    lib.name AS librarian_name
+FROM loans l
+JOIN students s ON l.student_id = s.student_id
+JOIN copies c ON l.copy_id = c.copy_id
+JOIN books b ON c.book_id = b.book_id
+JOIN librarians lib ON l.librarian_id = lib.librarian_id
+WHERE l.return_date IS NULL;
+
+-- 4. Create Trigger to update copy status when a loan is inserted or updated
+
+DELIMITER $$
+
+CREATE TRIGGER trg_after_loan_insert
+AFTER INSERT ON loans
+FOR EACH ROW
+BEGIN
+  UPDATE copies SET status = 'Loaned' WHERE copy_id = NEW.copy_id;
+END$$
+
+CREATE TRIGGER trg_after_loan_update
+AFTER UPDATE ON loans
+FOR EACH ROW
+BEGIN
+  IF NEW.return_date IS NOT NULL AND OLD.return_date IS NULL THEN
+    UPDATE copies SET status = 'Available' WHERE copy_id = NEW.copy_id;
+  END IF;
+END$$
+
+DELIMITER ;
+
+-- 5. Stored Procedure to loan a book copy to a student (with transaction and error handling)
+
+DELIMITER $$
+
+CREATE PROCEDURE loan_book_copy(
+    IN p_student_id INT,
+    IN p_copy_id INT,
+    IN p_librarian_id INT,
+    IN p_loan_date DATE,
+    IN p_due_date DATE
+)
+BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Error occurred during loan transaction';
+    END;
+
+    START TRANSACTION;
+
+    -- Check if copy is available
+    IF (SELECT status FROM copies WHERE copy_id = p_copy_id) != 'Available' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Copy is not available for loan';
+    END IF;
+
+    -- Insert loan record
+    INSERT INTO loans(student_id, copy_id, librarian_id, loan_date, due_date)
+    VALUES (p_student_id, p_copy_id, p_librarian_id, p_loan_date, p_due_date);
+
+    -- Update copy status handled by trigger
+
+    COMMIT;
+END$$
+
+DELIMITER ;
+
+-- 6. Security and Access Control: Create roles and grant privileges
+
+-- Create roles (requires MySQL 8.0+)
+CREATE ROLE IF NOT EXISTS librarian_role;
+CREATE ROLE IF NOT EXISTS student_role;
+
+-- Grant privileges to librarian_role
+GRANT SELECT, INSERT, UPDATE, DELETE ON kenyan_university_library.* TO librarian_role;
+
+-- Grant limited privileges to student_role
+GRANT SELECT ON kenyan_university_library.books TO student_role;
+GRANT SELECT ON kenyan_university_library.categories TO student_role;
+GRANT SELECT ON kenyan_university_library.shelves TO student_role;
+GRANT SELECT ON kenyan_university_library.copies TO student_role;
+GRANT SELECT ON kenyan_university_library.current_loans_view TO student_role;
+
+-- Example: Assign roles to users (replace 'username'@'host' with actual user)
+-- GRANT librarian_role TO 'librarian_user'@'localhost';
+-- GRANT student_role TO 'student_user'@'localhost';
+
+-- 7. Example Transaction Usage (manual example)
+
+-- START TRANSACTION;
+-- -- Perform multiple related operations here
+-- COMMIT;
+-- -- Or ROLLBACK; if error occurs
+
+-- 8. Backup and Recovery (outside SQL, example command)
+-- mysqldump -u username -p kenyan_university_library > kenyan_university_library_backup.sql
+
+-- ===========================
+
+-- ===========================
+
 -- RELATIONSHIP CONSTRAINTS SUMMARY
 -- ========================================
 -- The relationship constraints are implemented via FOREIGN KEY constraints in the CREATE TABLE statements above.
